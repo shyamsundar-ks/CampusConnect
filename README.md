@@ -1,119 +1,261 @@
-# CampusConnect — Integrated Campus Management System
+# CampusConnect
 
-CampusConnect is a campus management solution built with Flutter and Firebase. It provides mobile and web management capabilities for campus communities, featuring role-based access control (Student, Staff, Admin), issue/complaint reporting with priority scoring and duplicate detection, event management, and automated notifications.
+**Campus complaint management and event communication with AI-assisted duplicate detection.**
 
----
+CampusConnect is a Flutter and Firebase application that connects students, staff, and campus administrators. It centralizes campus issue reporting, complaint resolution tracking, and event announcements through a mobile application and a web administration portal.
 
-## 🏛️ Project Architecture
+## Overview
 
+Campus maintenance issues may be reported by several people independently, making it difficult for administrators to identify recurring problems and prioritize unresolved complaints.
+
+CampusConnect addresses this by evaluating incoming complaints for potential duplicates, linking related reports to a shared issue, and calculating priority based on the number of affected users, the age of the issue, and detected safety risks. Users can follow the resolution progress while administrators manage complaints and campus events from a central dashboard.
+
+## Key Features
+
+### Mobile Application
+
+- Sign in using an email address or institutional member code and password.
+- Report campus issues with a title, description, location, and optional photo captured using the camera or selected from the gallery.
+- View personal complaint history, filter complaints by status, and follow the resolution timeline.
+- Browse published campus events, including posters, dates, times, and venues.
+- Receive in-app notifications and Firebase Cloud Messaging push notifications for event and complaint updates.
+- View profile information, change passwords, and sign out.
+- Staff can create and manage their own campus events.
+
+### Web Administration Portal
+
+- Dashboard with user and complaint counts, pending and resolved complaints, and recent activity.
+- Register student and staff accounts, with temporary passwords delivered through welcome emails.
+- Search and view registered campus members.
+- Monitor complaints, priority levels, associated reports, and affected users.
+- Update complaint status through **Open**, **In Progress**, and **Closed**.
+- View closed complaints and status history.
+- Create, edit, publish, cancel, and delete campus events with poster images.
+
+## AI-Assisted Complaint Processing
+
+A key technical component is the hybrid duplicate detection and priority calculation implemented in the Firebase Cloud Functions backend.
+
+### Duplicate Detection
+
+1. Extract complaint entities, including asset, fault type, category, and normalized location.
+2. Generate a semantic embedding of the complaint using Google's Gemini embedding model (`gemini-embedding-001`).
+3. Compare the complaint against active issues using semantic similarity, token similarity, and entity compatibility checks.
+4. Link a report to an existing issue when the matching criteria are satisfied; otherwise, create a new issue.
+5. Use a Firestore transaction to record the report and update the associated issue.
+
+If embedding generation is unavailable, the matching process can continue using deterministic entity and token evaluation. Closed issues are excluded from duplicate matching.
+
+### Automatic Priority Calculation
+
+Complaint priority is calculated using the following rule-based score:
+
+```text
+Priority score = (distinct reporter count × 10)
+               + (min(elapsed whole days, 30) × 2)
+               + (50 if a safety risk is detected)
 ```
+
+| Priority | Condition |
+| --- | --- |
+| High | A safety risk is detected or the score is at least 50 |
+| Medium | Score is at least 20 and below 50, without a detected safety risk |
+| Low | Score is below 20, without a detected safety risk |
+
+The elapsed-day component is bounded between 0 and 30 days. A scheduled Cloud Function recalculates priority every 12 hours for unresolved issues. This helps surface aging complaints even when no new reports are submitted.
+
+> The Gemini integration is used for semantic similarity; priority scoring and safety-keyword detection are rule-based. Matching accuracy has not been quantified here.
+
+## User Roles
+
+| Role | Responsibilities |
+| --- | --- |
+| Student | Report issues, track submitted complaints, browse events, and receive notifications. |
+| Staff | Access student-facing complaint and communication features; create, edit, and delete events they own. |
+| Admin | Access the web administration portal, register campus members, oversee complaints and resolution history, and manage all events. |
+
+The administration portal requires an active account with the `Admin` role. Event ownership is enforced for staff through Firestore and Storage rules.
+
+## System Architecture
+
+```mermaid
+flowchart TD
+    M["Mobile application<br/>Flutter / Dart"]
+    A["Admin portal<br/>Flutter Web / Dart"]
+    Auth["Firebase Authentication"]
+    DB["Cloud Firestore"]
+    S["Firebase Storage"]
+    F["Cloud Functions<br/>TypeScript / Node.js"]
+    G["Gemini Embeddings"]
+    E["SMTP / Nodemailer"]
+    N["Firebase Cloud Messaging"]
+
+    M --> Auth
+    A --> Auth
+    M --> DB
+    A --> DB
+    M --> S
+    A --> S
+    M --> F
+    A --> F
+    F --> Auth
+    F <--> DB
+    F --> G
+    F --> E
+    F --> N
+    N --> M
+```
+
+The two Flutter applications share a Firebase backend. Firestore snapshot listeners provide live updates for relevant application data, while Cloud Functions handle privileged account creation, complaint processing, notification delivery, and scheduled priority recalculation.
+
+### Main Firestore Collections
+
+| Collection | Purpose |
+| --- | --- |
+| `USERS` | User profiles, roles, account status, and notification tokens |
+| `ISSUES` | Shared campus issues, priority, and resolution status |
+| `ISSUE_REPORTS` | Individual reports associated with issues |
+| `ISSUE_STATUS_HISTORY` | Issue status changes and timestamps |
+| `EVENTS` | Campus event details and poster references |
+| `NOTIFICATIONS` | User-specific event and complaint notifications |
+
+Separating individual reports from shared issues allows multiple affected users to follow the same complaint resolution process.
+
+## Technology Stack
+
+| Layer | Technologies |
+| --- | --- |
+| Mobile application | Flutter, Dart |
+| Administration portal | Flutter Web, Dart |
+| Backend | Firebase Cloud Functions (2nd generation), TypeScript, Node.js 22 |
+| Authentication | Firebase Authentication |
+| Database | Cloud Firestore |
+| File storage | Firebase Storage |
+| Notifications | Firebase Cloud Messaging, Flutter Local Notifications |
+| AI integration | Google Gemini Embeddings, Google Gen AI SDK |
+| Email | Nodemailer, SMTP |
+| Local development | Firebase Local Emulator Suite |
+| Security rule testing | Node.js test runner, Firebase Rules Unit Testing |
+
+## Security and Access Control
+
+The repository includes Firestore and Storage security rules, together with server-side authorization checks for privileged Cloud Functions.
+
+- Password verification is handled by Firebase Authentication.
+- Client writes to user roles and account statuses are blocked; account creation is performed through an authorized backend function.
+- The account creation function checks the administrator's role and active status, validates input, and checks for existing email addresses and member codes.
+- Notifications are restricted to their respective owners for reading, marking as read, and deletion.
+- Administrators can manage all events; staff event writes are restricted to events and poster directories they own.
+- Complaint processing checks authentication and active account status before accepting a report.
+- Sensitive environment files and service account credentials are excluded by the repository's Git ignore rules.
+
+### Current Security Scope
+
+This is a development project, not a security-audited production deployment. The current rules allow authenticated users to read complaint issues, reports, and status history, and to read and write complaint image objects. Per-reporter access restrictions for these resources and additional protections for the public member-code lookup should be reviewed before a production deployment.
+
+## Repository Structure
+
+```text
 CampusConnect/
-├── campus_connect_mobile/      # Flutter Mobile Application (Students & Staff)
-├── campus_connect_admin/       # Flutter Web Application (Campus Administrators)
-└── backend/                    # Firebase Suite
-    ├── functions/              # Cloud Functions (Node.js 22 / TypeScript)
-    ├── test/                   # Security Rules & Cloud Functions Unit Tests
-    ├── firestore.rules         # Security Rules for Firestore
-    ├── storage.rules           # Security Rules for Firebase Storage
-    └── firebase.json           # Firebase CLI & Local Emulator Suite Configuration
+├── campus_connect_mobile/       # Flutter mobile application
+│   └── lib/
+│       ├── core/               # Models, services, and application theme
+│       ├── screens/            # Authentication, complaints, events, profile
+│       └── widgets/
+├── campus_connect_admin/        # Flutter web administration portal
+│   └── lib/
+│       ├── core/               # Models, repository, and application theme
+│       ├── screens/            # Dashboard, users, complaints, events
+│       └── widgets/
+└── backend/
+    ├── functions/
+    │   ├── src/
+    │   │   ├── config/
+    │   │   ├── services/
+    │   │   ├── utils/
+    │   │   └── index.ts
+    │   └── .env.example
+    ├── test/
+    ├── firebase.json
+    ├── firestore.rules
+    ├── firestore.indexes.json
+    └── storage.rules
 ```
 
-- **`campus_connect_mobile`**: Cross-platform mobile app (Android / iOS) for students to submit complaints, track issue resolution statuses, view events, and receive push notifications; and for staff to manage events and departmental issues.
-- **`campus_connect_admin`**: Web management dashboard for administrators to view campus metrics, manage users, triage and update complaint lifecycles, and publish campus-wide events.
-- **`backend`**: Serverless backend powered by Firebase Firestore, Firebase Storage, Firebase Authentication, and Cloud Functions (user provisioning, automated welcome emails, duplicate complaint detection, automated priority calculation, and push notifications via FCM).
+## Getting Started
 
----
+### Prerequisites
 
-## ⚙️ Prerequisites
+- Flutter SDK with Dart SDK compatible with `^3.12.2`
+- Android Studio and an Android emulator for the mobile application
+- Google Chrome for the administration portal
+- Node.js 22 and npm
+- Firebase CLI and a Java runtime compatible with the Firestore emulator
+- Git
 
-Ensure your development workstation has the following tools installed:
-
-1. **Flutter SDK**: Version `3.12.x` or higher (compatible with Dart `^3.12.2`). Verify with:
-   ```bash
-   flutter doctor
-   ```
-2. **Node.js & npm**: Node.js `v20.x` or `v22.x` (LTS recommended) and npm `v10.x`+. Verify with:
-   ```bash
-   node -v
-   npm -v
-   ```
-3. **Firebase CLI**: Install globally via npm:
-   ```bash
-   npm install -g firebase-tools
-   ```
-   Verify authentication with `firebase login`.
-4. **Java Development Kit (JDK)**: JDK 17 or higher (required by the Firebase Emulator Suite and Android builds).
-5. **Google Chrome**: For running the Flutter Web Admin Panel.
-6. **Android Studio / Xcode**: For running the mobile application on Android Emulator or iOS Simulator.
-
----
-
-## 🚀 Quick Start: Local Development Workflow
-
-The repository is configured to run fully locally using the **Firebase Local Emulator Suite**. No cloud deployment or billing account is required for development and testing.
+Verify the Flutter installation with `flutter doctor`.
 
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/<your-username>/CampusConnect.git
+git clone https://github.com/shyamsundar-ks/CampusConnect.git
 cd CampusConnect
 ```
 
-### 2. Set Up the Backend & Cloud Functions
+### 2. Configure the Firebase Backend
+
+Install the backend and Cloud Functions dependencies from the repository root:
 
 ```bash
-# Install root test dependencies
 cd backend
 npm install
-
-# Install and build Cloud Functions
 cd functions
 npm install
-npm run build
-cd ..
 ```
 
-#### Email & Environment Configuration
-Cloud Functions include an email notification service (for user onboarding and verification). 
-1. In `backend/functions/`, copy `.env.example` to create `.env`:
-   ```bash
-   cp functions/.env.example functions/.env
-   ```
-2. For local testing without external email servers, use the mock provider:
-   ```env
-   SMTP_HOST=mock
-   SMTP_PORT=587
-   SMTP_USER=mock-user
-   SMTP_PASSWORD=mock-pass
-   EMAIL_FROM="CampusConnect <no-reply@campusconnect.local>"
-   ```
-   *(Setting `SMTP_HOST=mock` simulates successful email delivery in emulator logs without sending actual network requests).*
+Copy the provided `backend/functions/.env.example` file to `backend/functions/.env` and configure your local environment:
 
-### 3. Launch Firebase Emulators
+```dotenv
+SMTP_HOST=mock
+SMTP_PORT=587
+SMTP_USER=
+SMTP_PASSWORD=
+EMAIL_FROM=
+GEMINI_API_KEY=your_api_key
+```
 
-From the `backend/` directory, start the Firebase Emulator Suite:
+- `SMTP_HOST=mock` simulates successful welcome email delivery without sending real emails.
+- Configure a real SMTP provider to send welcome emails.
+- Supply your own Gemini API key for semantic embedding generation. The complaint matching code includes a deterministic fallback for embedding failures.
+- Do not commit your `.env` file or service account credentials. Use synthetic complaint data when testing the external embedding service.
+
+The repository includes Firebase configuration files for an existing Firebase project. To use an independent Firebase project, configure the Firebase project in `backend/.firebaserc` and regenerate `lib/firebase_options.dart` for both Flutter applications using FlutterFire CLI. Ensure the project IDs match.
+
+### 3. Start the Firebase Emulators
+
+From `backend/functions/`:
 
 ```bash
-cd backend
+npm run build
+cd ..
 firebase emulators:start
 ```
 
-The emulators expose the following services locally:
-| Service | Local URL / Port | Notes |
-|---|---|---|
-| **Emulator UI** | `http://127.0.0.1:4000` | Web dashboard to view Auth, Firestore, and Storage |
-| **Authentication** | `127.0.0.1:9099` | User identity & authentication |
-| **Cloud Functions** | `127.0.0.1:5001` | Express / TypeScript HTTP and background functions |
-| **Cloud Firestore** | `127.0.0.1:8080` | Document database |
-| **Cloud Storage** | `127.0.0.1:9199` | File and poster storage bucket |
+| Emulator | Port |
+| --- | --- |
+| Emulator UI | 4000 |
+| Authentication | 9099 |
+| Firestore | 8080 |
+| Cloud Functions | 5001 |
+| Storage | 9199 |
 
----
+Open the Emulator UI at [http://localhost:4000](http://localhost:4000).
 
-## 💻 Running the Applications
+For the initial admin account, create an email/password user in the Authentication emulator and create a matching `USERS/{uid}` Firestore document with its Authentication UID, email, name, member code, department, phone, `role: "Admin"`, `status: "Active"`, and `created_at` timestamp. The admin can then register students and staff through the portal. With mock email enabled, no welcome email reaches the new user; for local login testing, set a known test password for the account in the Authentication emulator (or use a configured SMTP provider).
 
-### A. Admin Web Portal (`campus_connect_admin`)
+### 4. Run the Admin Portal
 
-The Admin Portal runs in Google Chrome and connects automatically to the local emulators when run in debug mode.
+Open a separate terminal at the repository root:
 
 ```bash
 cd campus_connect_admin
@@ -121,77 +263,81 @@ flutter pub get
 flutter run -d chrome
 ```
 
-> **Emulator Connection**: The Admin Portal uses `127.0.0.1` to communicate with the local Firebase Auth, Firestore, Functions, and Storage emulators.
+### 5. Run the Mobile Application
 
-### B. Mobile Application (`campus_connect_mobile`)
-
-Launch an Android Emulator or iOS Simulator, then:
+Start an Android emulator and open another terminal at the repository root:
 
 ```bash
 cd campus_connect_mobile
 flutter pub get
-flutter run
+flutter devices
+flutter run -d <android-device-id>
 ```
 
-> **Android Emulator Networking**: In `campus_connect_mobile/lib/main.dart`, the app routes Firebase connections through `10.0.2.2` when running on an Android emulator (which maps to the host machine's `127.0.0.1`). When running on physical devices or iOS simulators, configure the host IP appropriately.
+Replace `<android-device-id>` with the device identifier shown by `flutter devices`.
 
----
+Both apps default to local Firebase emulators in development builds. The Android emulator connects using `10.0.2.2`, while the web admin portal connects using `127.0.0.1`.
 
-## 🧪 Testing and Quality Assurance
+### Firebase Cloud Mode
 
-### 1. Firestore Security Rules Tests
-Unit tests validate role-based security rules (Students, Staff, Admin):
+For a separately configured Firebase cloud project, the apps support opting out of local emulators using:
+
+```bash
+flutter run --dart-define=USE_FIREBASE_EMULATOR=false
+```
+
+Cloud operation requires properly configured Firebase services, deployed Functions and security rules, required Firestore indexes, email credentials, and Firebase Cloud Messaging setup. Push notification delivery needs an appropriately configured cloud messaging environment; the local emulators alone do not reproduce the full FCM service.
+
+## Testing
+
+The backend includes automated Firestore security rule tests covering access to profiles, events, notifications, complaints, and status history.
+
+With the Firestore emulator running on port 8080:
 
 ```bash
 cd backend
-# Run test suite with emulators running:
+npm install
 npm run test:rules
+```
 
-# Or automatically spin up emulators, execute rules tests, and tear down:
+On Windows, an additional repository script starts the Firestore emulator and runs the tests:
+
+```bash
 npm run test:rules:emulators
 ```
 
-### 2. Cloud Functions & Logic Tests
-Execute unit tests for complaint deduplication, priority calculation, and account provisioning:
+To compile the TypeScript backend:
 
 ```bash
-cd backend
-node --test test/test_account_creation.mjs
-node --test test/test_priority_scoring.mjs
-node --test test/test_complaint_duplicate_detection.mjs
+cd backend/functions
+npm run build
 ```
 
-### 3. Flutter Code Analysis & Tests
+The committed Firestore index definition is currently empty. Cloud deployments may require composite indexes for the application's multi-field queries. The setup and tests above are based on the repository configuration; they have not been executed as part of this documentation review.
 
-```bash
-# Mobile application
-cd campus_connect_mobile
-flutter analyze
-flutter test
+## Screenshots
 
-# Admin Web portal
-cd campus_connect_admin
-flutter analyze
-flutter test
-```
+### Mobile Application
 
----
+<p align="center">
+  <img src="screenshots/mobile-home.png" width="23%">
+  <img src="screenshots/report-issue.png" width="23%">
+  <img src="screenshots/my-complaints.png" width="23%">
+  <img src="screenshots/campus-events.png" width="23%">
+</p>
 
-## 🔐 Security & Configuration Guidelines
+### Admin Portal
 
-- **Firebase Client Configuration**:
-  - `campus_connect_mobile/lib/firebase_options.dart`
-  - `campus_connect_admin/lib/firebase_options.dart`
-  - `android/app/google-services.json`
-  These files provide standard client-side project identifiers. Server-side security is strictly enforced through `backend/firestore.rules` and `backend/storage.rules`. To connect to your own production Firebase instance, run `flutterfire configure`.
-- **Private Credentials**:
-  - Never commit service account private keys (`serviceAccountKey.json`) or real `.env` files with production SMTP credentials.
-  - The repository's `.gitignore` rules prevent staging credentials, logs, and build artifacts.
-- **Cloud Functions Deployments**:
-  - Functions are configured for Node.js 22 runtime with strict ESLint linting before builds (`npm run lint` and `npm run build`).
+#### Dashboard
 
----
+![Admin Dashboard](screenshots/admin-dashboard.png)
 
-## 📄 License
+#### Complaint Management
 
-This project is licensed under the MIT License — see the repository license details for more information.
+![Complaint Management](screenshots/admin-complaints.png)
+
+
+## Project Status
+
+CampusConnect brings together mobile issue reporting, shared complaint tracking, event management, and AI-assisted duplicate matching in a single project. Further work should focus on production access control, deployment configuration, and end-to-end validation.
+
